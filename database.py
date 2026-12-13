@@ -1,0 +1,37 @@
+import os
+from dotenv import load_dotenv
+from sqlalchemy import Integer, String, Text, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+load_dotenv()  # 讀取 .env 裡的設定
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise ValueError("找不到 DATABASE_URL 環境變數，請檢查 .env 檔案")
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class WordRecord(Base):
+    __tablename__ = "german_words"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    word: Mapped[str] = mapped_column(String(100), nullable=False)
+    speech: Mapped[str] = mapped_column(String(50), nullable=False)
+    meaning: Mapped[str] = mapped_column(String(255), nullable=False)
+    example: Mapped[str] = mapped_column(Text, nullable=False)
+    example_trans: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+# 提供 API 路由取得資料庫連線的工具
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
