@@ -1,13 +1,14 @@
 import os
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
-from sqlalchemy import select
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Form
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, tuple_ 
 from sqlalchemy.orm import Session
 
 from ai_service import analyze_file_with_ai
 from database import Base, WordRecord, engine, get_db
-from schemas import VocabularyList
+from schemas import VocabularyList, WordExtraction
 
 
 Base.metadata.create_all(bind=engine)
@@ -15,9 +16,16 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(
     title="DocuVocabulary AI",
     description="GDPR-Compliant Document Extraction & LLM Structured Analysis API",
-    version="0.3.0"
+    version="0.3.1"
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 開發階段允許所有來源，正式上線建議改為前端網址
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 ALLOWED_TYPES = {
     "application/pdf",
@@ -28,26 +36,35 @@ ALLOWED_TYPES = {
 
 
 @app.post("/extract-words", response_model=VocabularyList)
-async def extract_words(file: UploadFile = File(...)):
+async def extract_words(
+    file: UploadFile = File(...), 
+    avoid_words_list: list[str] = Form(default=[]) # 修正 1 & 2：使用 Form 並給予預設空串列
+):
     # 1. 檢查檔案類型是否為支援的 PDF 或圖片
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported file format ({file.content_type}). Please upload a PDF or an image (JPG, PNG, WebP)."
         )
+    MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
 
-    # 2. 讀取檔案的二進位資料 (bytes)
     file_bytes = await file.read()
+    if len(file_bytes) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,  # Payload Too Large
+            detail="File size exceeds the 15MB limit."
+        )
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY environment variable is not set.")
 
+    avoid_instruction = f"、以及以下單字：{', '.join(avoid_words_list)}" if avoid_words_list else ""
+    
     prompt = f"""
-        請從中挑選出10個中高級單字（排除過於簡單的基礎字彙，名詞附上冠詞），
+        請從中挑選出10個中高級德文單字，名詞附上冠詞（排除過於簡單的基礎字彙{avoid_instruction}），
         並提供詞性、繁體中文翻譯與例句。
-
-        """
+    """
 
     # 4. 呼叫 ai_service.py 的函式，並傳入 VocabularyList 作為輸出格式規範
     try:
@@ -78,30 +95,38 @@ def create_new_words(
             return {"vocabularylist": []}
 
         # 取出這批資料中所有的單字名稱
-        incoming_words = [item.word for item in vocabularylist]
+        incoming_words = [(item.word, item.meaning) for item in vocabularylist]
+
 
         # 一次性查詢資料庫中「已經存在」的單字（避免一筆筆查詢）
-        query_exist = select(WordRecord.word).where(WordRecord.word.in_(incoming_words))
-        existing_words = set(db_session.execute(query_exist).scalars().all())
+        query_exist = select(WordRecord.word, WordRecord.meaning).where(
+            tuple_(WordRecord.word, WordRecord.meaning).in_(incoming_words)
+            )
+        existing_words = set(db_session.execute(query_exist).all())
+
 
         # 過濾掉已存在的單字，將新單字轉成 WordRecord 物件列表
-        new_records = [
-            WordRecord(**item.model_dump())
-            for item in vocabularylist
-            if item.word not in existing_words
-        ]
+        new_records = []
+        seen_pairs = set(existing_words)
+
+        for item in vocabularylist:
+            pair = (item.word, item.meaning)
+            if pair not in seen_pairs:
+                new_records.append(WordRecord(**item.model_dump()))
+                seen_pairs.add(pair) 
 
         if new_records:
             db_session.add_all(new_records)  # 一次加入多筆紀錄
             db_session.commit()              # 正式寫入資料庫
-            for record in new_records:
-                db_session.refresh(record)
             print(f"✅ Successfully inserted {len(new_records)} new words in batch!")
         else:
             print("⚠️ All words in this batch already exist in the database. Nothing to insert.")
+            #return {}
 
         if existing_words:
-            print(f"ℹ️ Skipped duplicate words: {', '.join(existing_words)}")
+                skipped_str = ", ".join([f"{w} ({m})" for w, m in existing_words])
+                print(f"ℹ️ Skipped duplicate words: {skipped_str}")
+
 
     except Exception as e:
         db_session.rollback()
@@ -113,6 +138,37 @@ def create_new_words(
 
     return {"vocabularylist": new_records}
 
+@app.get("/words", response_model=VocabularyList)                  
+def get_all_words(db_session: Session = Depends(get_db)):
+    query = select(WordRecord)
+    words = db_session.execute(query).scalars().all()
+    return {"vocabularylist": words} 
+
+@app.delete('/words', response_model=WordExtraction)
+def delete_word(word :str, meaning:str, db_session: Session = Depends(get_db)):
+    query_exist = select(WordRecord).where(
+        (WordRecord.word == word) & (WordRecord.meaning == meaning)
+        )
+    exist_word = db_session.execute(query_exist).scalars().first()
+
+    if not exist_word:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Word '{word}' with meaning '{meaning}' not found."
+        )
+    else:
+        try:
+            db_session.delete(exist_word)
+            db_session.commit() 
+        except Exception as e:
+            db_session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to delete word: {str(e)}"
+            )
+
+    return exist_word
 
 if __name__ == "__main__":
     # "main:app" 的格式為 "檔名:FastAPI變數名稱"
