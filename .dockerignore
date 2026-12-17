@@ -1,0 +1,12 @@
+venv/
+bin/
+include/
+lib/
+pyvenv.cfg
+.env
+.git/
+__pycache__/
+*.pyc
+.DS_Store
+Online-Antrage*
+sample.pdf

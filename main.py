@@ -1,7 +1,10 @@
 import os
 
+from dotenv import load_dotenv
+load_dotenv()  # 必須放在最上方，且需要先 from dotenv import load_dotenv
+
 import uvicorn
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Form
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Form, Header
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, tuple_ 
 from sqlalchemy.orm import Session
@@ -19,9 +22,15 @@ app = FastAPI(
     version="0.3.1"
 )
 
+origins = [
+    "https://huajanchang.github.io",
+    "http://127.0.0.1:5500",  # 方便本機用 VS Code Live Server 測試
+    "http://localhost:5500",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 開發階段允許所有來源，正式上線建議改為前端網址
+    allow_origins=origins,  # 開發階段允許所有來源，正式上線建議改為前端網址
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -35,8 +44,14 @@ ALLOWED_TYPES = {
 }
 
 
+APP_SECRET = os.getenv("APP_SECRET")
+def verify_secret(x_app_secret: str = Header(..., description="Enter the password")):
+  if not APP_SECRET or x_app_secret != APP_SECRET:
+    raise HTTPException(status_code=401, detail="Access denied")
+
 @app.post("/extract-words", response_model=VocabularyList)
 async def extract_words(
+    _: None = Depends(verify_secret),
     file: UploadFile = File(...), 
     avoid_words_list: list[str] = Form(default=[]) # 修正 1 & 2：使用 Form 並給予預設空串列
 ):
@@ -87,6 +102,7 @@ async def extract_words(
 def create_new_words(
     input_data: VocabularyList,
     db_session: Session = Depends(get_db),
+    _: None = Depends(verify_secret),
 ):
     try:
         vocabularylist = input_data.vocabularylist
@@ -139,13 +155,14 @@ def create_new_words(
     return {"vocabularylist": new_records}
 
 @app.get("/words", response_model=VocabularyList)                  
-def get_all_words(db_session: Session = Depends(get_db)):
+def get_all_words(db_session: Session = Depends(get_db),
+                  _: None = Depends(verify_secret)):
     query = select(WordRecord)
     words = db_session.execute(query).scalars().all()
     return {"vocabularylist": words} 
 
 @app.delete('/words', response_model=WordExtraction)
-def delete_word(word :str, meaning:str, db_session: Session = Depends(get_db)):
+def delete_word(word :str, meaning:str, db_session: Session = Depends(get_db), _: None = Depends(verify_secret)):
     query_exist = select(WordRecord).where(
         (WordRecord.word == word) & (WordRecord.meaning == meaning)
         )

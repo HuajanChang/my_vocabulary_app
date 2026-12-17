@@ -7,7 +7,12 @@ load_dotenv()  # 讀取 .env 裡的設定
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
-    raise ValueError("找不到 DATABASE_URL 環境變數，請檢查 .env 檔案")
+  raise ValueError("找不到 DATABASE_URL 環境變數，請檢查 .env 檔案")
+
+# 自動相容雲端平台（如 Railway）產生的 mysql:// 連線字串
+if DATABASE_URL.startswith("mysql://"):
+  DATABASE_URL = DATABASE_URL.replace("mysql://", "mysql+pymysql://", 1)
+
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
