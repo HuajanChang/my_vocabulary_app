@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DocuVocabulary AI 德文單字本</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="header-row">
+    <h2 id="appTitle">DocuVocabulary AI 德文單字本</h2>
+    <select id="langSelect" aria-label="Language">
+      <option value="zh-Hant">繁體中文</option>
+      <option value="en">English</option>
+      <option value="de">Deutsch</option>
+    </select>
+  </div>
+
+  <div class="card config-card">
+    <div class="field">
+      <label id="apiUrlLabel" for="baseUrl">API 網址</label>
+      <input id="baseUrl" placeholder="https://railway.app" />
+    </div>
+    <div class="field">
+      <label id="secretLabel" for="secret">驗證密碼 (X-App-Secret)</label>
+      <input id="secret" type="password" placeholder="輸入你的 APP_SECRET" />
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button id="tabBtnExtract" type="button" class="tab-btn active">1. 上傳或貼上文件抽取單字</button>
+    <button id="tabBtnSaved" type="button" class="tab-btn">2. MySQL 已儲存單字庫</button>
+  </div>
+
+  <div id="tabExtract" class="card tab-panel active">
+    <div class="status-row">
+      <p id="statusBox" class="status">準備就緒（支援直接貼上剪貼簿圖片）</p>
+      <button id="clearBtn" type="button" class="clear-btn">清空列表</button>
+    </div>
+
+    <div id="previewList"></div>
+
+    <div id="pasteZone" class="paste-zone">
+      <img id="imgPreview" alt="預覽圖片" />
+      <div id="pasteHint">📋 直接按 <strong>Command + V</strong>（或 Ctrl + V）貼上截圖，或點擊此處選擇 PDF / 圖片</div>
+    </div>
+
+    <input
+      id="fileInput"
+      type="file"
+      accept="application/pdf,image/jpeg,image/png,image/webp"
+      style="display: none;"
+    />
+
+    <button id="extractBtn" type="button">呼叫 Gemini 抽取單字</button>
+    <button id="saveBtn" type="button" class="save-btn" disabled>將上方抽取結果存入 MySQL</button>
+  </div>
+
+  <div id="tabSaved" class="card tab-panel">
+    <button id="refreshSavedBtn" type="button" class="list-btn">重新整理資料庫單字</button>
+    <div id="savedList"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
