@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ai_service import analyze_file_with_ai
 from database import Base, WordRecord, engine, get_db
-from schemas import VocabularyList, WordExtraction
+from schemas import VocabularyList, WordExtraction, LanguageOption
 
 
 Base.metadata.create_all(bind=engine)
@@ -49,12 +49,16 @@ def verify_secret(x_app_secret: str = Header(..., description="Enter the passwor
   if not APP_SECRET or x_app_secret != APP_SECRET:
     raise HTTPException(status_code=401, detail="Access denied")
 
-@app.post("/extract-words", response_model=VocabularyList)
+@app.post("/extract-words/{learn_language}", response_model=VocabularyList)
 async def extract_words(
+    learn_language: LanguageOption,
     _: None = Depends(verify_secret),
     file: UploadFile = File(...), 
     avoid_words_list: list[str] = Form(default=[]) # 修正 1 & 2：使用 Form 並給予預設空串列
 ):
+    print("learn_language ")
+    print(learn_language.value)
+
     # 1. 檢查檔案類型是否為支援的 PDF 或圖片
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(
@@ -74,12 +78,16 @@ async def extract_words(
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY environment variable is not set.")
 
-    avoid_instruction = f"、以及以下單字：{', '.join(avoid_words_list)}" if avoid_words_list else ""
+    avoid_instruction = f", as well as the following words: {', '.join(avoid_words_list)}" if avoid_words_list else ""
     
     prompt = f"""
-        請從中挑選出10個中高級德文單字，名詞附上冠詞（排除過於簡單的基礎字彙{avoid_instruction}），
-        並提供詞性、繁體中文翻譯與例句。
+        Extract 10 intermediate-to-advanced {learn_language.ai_name} vocabulary words from the provided content{learn_language.extra_rule} 
+        (exclude overly basic vocabulary{avoid_instruction}). 
+        For each word, provide its part of speech, Traditional Chinese translation, and an example sentence with its Traditional Chinese translation.
     """
+
+    print("prompt ")
+    print(prompt)
 
     # 4. 呼叫 ai_service.py 的函式，並傳入 VocabularyList 作為輸出格式規範
     try:
@@ -111,12 +119,12 @@ def create_new_words(
             return {"vocabularylist": []}
 
         # 取出這批資料中所有的單字名稱
-        incoming_words = [(item.word, item.meaning) for item in vocabularylist]
+        incoming_words = [(item.language, item.word, item.meaning) for item in vocabularylist]
 
 
         # 一次性查詢資料庫中「已經存在」的單字（避免一筆筆查詢）
-        query_exist = select(WordRecord.word, WordRecord.meaning).where(
-            tuple_(WordRecord.word, WordRecord.meaning).in_(incoming_words)
+        query_exist = select(WordRecord.language, WordRecord.word, WordRecord.meaning).where(
+            tuple_(WordRecord.language, WordRecord.word, WordRecord.meaning).in_(incoming_words)
             )
         existing_words = set(db_session.execute(query_exist).all())
 
@@ -126,7 +134,7 @@ def create_new_words(
         seen_pairs = set(existing_words)
 
         for item in vocabularylist:
-            pair = (item.word, item.meaning)
+            pair = (item.language, item.word, item.meaning)
             if pair not in seen_pairs:
                 new_records.append(WordRecord(**item.model_dump()))
                 seen_pairs.add(pair) 
@@ -140,7 +148,7 @@ def create_new_words(
             #return {}
 
         if existing_words:
-                skipped_str = ", ".join([f"{w} ({m})" for w, m in existing_words])
+                skipped_str = ", ".join([f"[{lang}]{w} ({m})" for lang, w, m in existing_words])
                 print(f"ℹ️ Skipped duplicate words: {skipped_str}")
 
 
@@ -154,17 +162,18 @@ def create_new_words(
 
     return {"vocabularylist": new_records}
 
-@app.get("/words", response_model=VocabularyList)                  
-def get_all_words(db_session: Session = Depends(get_db),
+@app.get("/words/{learn_language}", response_model=VocabularyList)                  
+def get_all_words(learn_language: LanguageOption,
+                  db_session: Session = Depends(get_db),
                   _: None = Depends(verify_secret)):
-    query = select(WordRecord)
+    query = select(WordRecord).where(WordRecord.language == learn_language.value)
     words = db_session.execute(query).scalars().all()
     return {"vocabularylist": words} 
 
 @app.delete('/words', response_model=WordExtraction)
-def delete_word(word :str, meaning:str, db_session: Session = Depends(get_db), _: None = Depends(verify_secret)):
+def delete_word(word :str, meaning:str, learn_language: LanguageOption, db_session: Session = Depends(get_db), _: None = Depends(verify_secret)):
     query_exist = select(WordRecord).where(
-        (WordRecord.word == word) & (WordRecord.meaning == meaning)
+        (WordRecord.word == word) & (WordRecord.meaning == meaning) & (WordRecord.language == learn_language.value)
         )
     exist_word = db_session.execute(query_exist).scalars().first()
 

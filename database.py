@@ -23,9 +23,10 @@ class Base(DeclarativeBase):
 
 
 class WordRecord(Base):
-    __tablename__ = "german_words"
+    __tablename__ = "vocabularys"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    language: Mapped[str] = mapped_column(String(20), nullable=False)
     word: Mapped[str] = mapped_column(String(100), nullable=False)
     speech: Mapped[str] = mapped_column(String(50), nullable=False)
     meaning: Mapped[str] = mapped_column(String(255), nullable=False)
