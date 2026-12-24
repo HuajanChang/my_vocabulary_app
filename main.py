@@ -1,10 +1,13 @@
 import os
 
 from dotenv import load_dotenv
-load_dotenv()  # 必須放在最上方，且需要先 from dotenv import load_dotenv
+load_dotenv()  # Must be placed at the very top, after importing load_dotenv
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Form, Header
+from typing import Optional
+import time
+from collections import defaultdict
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Form, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, tuple_ 
 from sqlalchemy.orm import Session
@@ -15,7 +18,7 @@ from schemas import VocabularyList, WordExtraction, LanguageOption
 
 
 Base.metadata.create_all(bind=engine)
-# 建立 FastAPI 應用程式實例
+# Initialize FastAPI application instance
 app = FastAPI(
     title="DocuVocabulary AI",
     description="GDPR-Compliant Document Extraction & LLM Structured Analysis API",
@@ -24,13 +27,13 @@ app = FastAPI(
 
 origins = [
     "https://huajanchang.github.io",
-    "http://127.0.0.1:5500",  # 方便本機用 VS Code Live Server 測試
+    "http://127.0.0.1:5500",  # Convenient for local testing with VS Code Live Server
     "http://localhost:5500",
 ]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,  # 開發階段允許所有來源，正式上線建議改為前端網址
+    allow_origins=origins,  # Allow all origins during development; restrict to frontend URL in production
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,6 +48,59 @@ ALLOWED_TYPES = {
 
 
 APP_SECRET = os.getenv("APP_SECRET")
+# Guest rate limiting settings: max 5 requests per IP within 24 hours (86400 seconds)
+GUEST_RATE_LIMIT = 5
+RATE_LIMIT_WINDOW = 86400  # Seconds (86400 = 1 day, 3600 = 1 hour)
+
+# Store request timestamps per IP: { "1.2.3.4": [1700000001.0, 1700000050.0] }
+guest_request_logs: dict[str, list[float]] = defaultdict(list)
+
+def get_client_ip(request: Request) -> str:
+    """Retrieve the real client IP (compatible with Reverse Proxy / Render / Railway / Nginx)"""
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+def verify_secret_or_rate_limit(
+    request: Request,
+    x_app_secret: Optional[str] = Header(default=None, description="Optional password for unlimited access")
+):
+
+    secret = x_app_secret.strip() if x_app_secret else None
+
+    # 1. If a valid secret is provided -> grant immediate, unlimited access
+    if APP_SECRET and secret == APP_SECRET:
+        return
+
+    # 2. If a secret is provided but incorrect -> return 401 to avoid misleading the user
+    if secret is not None and secret != APP_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid x_app_secret."
+        )
+
+    # 3. No secret provided (guest mode) -> check IP request count
+    client_ip = get_client_ip(request)
+    now = time.time()
+
+    # Filter out expired timestamps outside the time window (e.g., older than 24 hours)
+    recent_requests = [
+        ts for ts in guest_request_logs[client_ip]
+        if now - ts < RATE_LIMIT_WINDOW
+    ]
+    guest_request_logs[client_ip] = recent_requests
+
+    # Check if the rate limit has been reached
+    if len(recent_requests) >= GUEST_RATE_LIMIT:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Guest limit reached ({GUEST_RATE_LIMIT} requests per 24h). Please provide x_app_secret for unlimited access."
+        )
+
+    # Record current request timestamp
+    guest_request_logs[client_ip].append(now)
+
 def verify_secret(x_app_secret: str = Header(..., description="Enter the password")):
   if not APP_SECRET or x_app_secret != APP_SECRET:
     raise HTTPException(status_code=401, detail="Access denied")
@@ -52,14 +108,14 @@ def verify_secret(x_app_secret: str = Header(..., description="Enter the passwor
 @app.post("/extract-words/{learn_language}", response_model=VocabularyList)
 async def extract_words(
     learn_language: LanguageOption,
-    _: None = Depends(verify_secret),
+    _: None = Depends(verify_secret_or_rate_limit),
     file: UploadFile = File(...), 
-    avoid_words_list: list[str] = Form(default=[]) # 修正 1 & 2：使用 Form 並給予預設空串列
+    avoid_words_list: list[str] = Form(default=[])  # Use Form with a default empty list
 ):
     print("learn_language ")
     print(learn_language.value)
 
-    # 1. 檢查檔案類型是否為支援的 PDF 或圖片
+    # 1. Check if the file type is a supported PDF or image
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(
             status_code=400,
@@ -89,7 +145,7 @@ async def extract_words(
     print("prompt ")
     print(prompt)
 
-    # 4. 呼叫 ai_service.py 的函式，並傳入 VocabularyList 作為輸出格式規範
+    # 4. Call the function in ai_service.py and pass VocabularyList as the output schema
     try:
         result = analyze_file_with_ai(
             file_bytes=file_bytes,
@@ -104,7 +160,7 @@ async def extract_words(
 
 
 # ==========================================
-# 3. 將 Pydantic 物件寫入 MySQL 的函式
+# 3. Function to insert Pydantic objects into MySQL
 # ==========================================
 @app.post("/words", response_model=VocabularyList, status_code=status.HTTP_201_CREATED)
 def create_new_words(
@@ -118,18 +174,18 @@ def create_new_words(
         if not vocabularylist:
             return {"vocabularylist": []}
 
-        # 取出這批資料中所有的單字名稱
+        # Extract all word tuples from the incoming batch
         incoming_words = [(item.language, item.word, item.meaning) for item in vocabularylist]
 
 
-        # 一次性查詢資料庫中「已經存在」的單字（避免一筆筆查詢）
+        # Query existing words in the database in a single batch (to avoid N+1 queries)
         query_exist = select(WordRecord.language, WordRecord.word, WordRecord.meaning).where(
             tuple_(WordRecord.language, WordRecord.word, WordRecord.meaning).in_(incoming_words)
             )
         existing_words = set(db_session.execute(query_exist).all())
 
 
-        # 過濾掉已存在的單字，將新單字轉成 WordRecord 物件列表
+        # Filter out existing words and convert new words into WordRecord objects
         new_records = []
         seen_pairs = set(existing_words)
 
@@ -140,8 +196,8 @@ def create_new_words(
                 seen_pairs.add(pair) 
 
         if new_records:
-            db_session.add_all(new_records)  # 一次加入多筆紀錄
-            db_session.commit()              # 正式寫入資料庫
+            db_session.add_all(new_records)  # Add multiple records at once
+            db_session.commit()              # Commit changes to the database
             print(f"✅ Successfully inserted {len(new_records)} new words in batch!")
         else:
             print("⚠️ All words in this batch already exist in the database. Nothing to insert.")
@@ -197,5 +253,5 @@ def delete_word(word :str, meaning:str, learn_language: LanguageOption, db_sessi
     return exist_word
 
 if __name__ == "__main__":
-    # "main:app" 的格式為 "檔名:FastAPI變數名稱"
+    # "main:app" follows the format "filename:fastapi_instance_name"
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
