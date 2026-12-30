@@ -17,6 +17,7 @@ def analyze_file_with_ai(
 ) -> BaseModel:
     
     print("2️⃣ Calling Gemini API...")
+    print(prompt)
 
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
